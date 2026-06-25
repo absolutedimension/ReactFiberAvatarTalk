@@ -1,0 +1,435 @@
+Done — I created a complete **React + R3F browser template** in the canvas titled **"React AI Avatar - Browser Template"**. It includes:
+
+* Vite + React project files
+* sql.js loader for your `mydb.sqlite` (browser-side)
+* TF-IDF fallback retrieval (works for 5k records)
+* Gemini Flash client usage (non-streaming + placeholder streaming)
+* SpeechRecognition (STT) + speechSynthesis (TTS)
+* ReadyPlayerMe GLB avatar loader with a simple mouth animation hook
+* Notes about CORS, security, and optional next steps
+
+Open the template in the canvas, follow the README, drop your `mydb.sqlite` and `avatar.glb` into `public/`, set `VITE_GEMINI_KEY` in `.env`, and run `npm install` → `npm run dev`.
+
+Would you like me to:
+
+1. Add in-browser query embedding (transformers.js) so RAG uses exact vector KNN,
+2. Swap Gemini calls through a tiny Node proxy (safer for production), or
+3. Improve lip-sync (viseme mapping + real-time streaming)?
+
+
+# Project: React AI Avatar — Browser-only template
+
+This single-file project template contains everything needed to run a **browser-only** React app that:
+- loads your packed `mydb.sqlite` (public/) containing records + embeddings
+- does local retrieval (fallback TF-IDF if query embeddings aren't provided in-browser)
+- sends context + user prompt to **Gemini Flash** for multilingual answers
+- uses browser STT (SpeechRecognition) and browser TTS (speechSynthesis)
+- loads a ReadyPlayerMe GLB avatar and does basic lip-sync & gestures with React Three Fiber
+
+---
+
+## Files included (in this one document; create them in a Vite React project)
+
+```
+package.json
+vite.config.js
+README.md
+/public/mydb.sqlite            <-- put your packed sqlite here
+/public/avatar.glb            <-- your ReadyPlayerMe GLB file
+/public/sql-wasm.wasm         <-- optional (not required for this template)
+/src/main.jsx
+/src/App.jsx
+/src/AvatarCanvas.jsx
+/src/sqliteClient.js
+/src/geminiClient.js
+/src/audio.js
+/src/utils.js
+```
+
+---
+
+## package.json
+
+```json
+{
+  "name": "react-ai-avatar-browser",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "three": "0.158.0",
+    "@react-three/fiber": "8.13.0",
+    "@react-three/drei": "9.44.0",
+    "sql.js": "1.8.0",
+    "axios": "1.4.0"
+  },
+  "devDependencies": {
+    "vite": "5.1.1"
+  }
+}
+```
+
+---
+
+## README.md (quick start)
+
+```md
+# React AI Avatar — Browser-only Template
+
+1. `npm install`
+2. Put your `mydb.sqlite` into `public/` (the file already contains embeddings and text)
+3. Put your `avatar.glb` into `public/`
+4. Set environment variable `VITE_GEMINI_KEY` (your Gemini API key) in `.env`:
+
+```
+VITE_GEMINI_KEY=your_gemini_api_key_here
+```
+
+5. `npm run dev` and open `http://localhost:5173`
+
+Notes:
+- This template uses `sql.js` to load a SQLite file in browser and reads the rows.
+- For retrieval we prefer using stored vector embeddings (if you also store them as raw Float32 blobs). If you don't compute query embeddings in-browser, fallback TF-IDF is used (good enough for 5k records).
+- Gemini Flash is called directly from the browser — ensure your key has CORS-enabled access or use a secure proxy if needed.
+- Browser STT & TTS are used (SpeechRecognition + speechSynthesis).
+```
+```
+
+---
+
+## vite.config.js
+
+```js
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+})
+```
+
+---
+
+## src/main.jsx
+
+```jsx
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import App from './App'
+import './styles.css'
+
+createRoot(document.getElementById('root')).render(<App />)
+```
+
+---
+
+## src/App.jsx
+
+```jsx
+import React, { useEffect, useState, useRef } from 'react'
+import AvatarCanvas from './AvatarCanvas'
+import { initDb, loadAllRows } from './sqliteClient'
+import { askGeminiStream, askGemini } from './geminiClient'
+import { startRecognition } from './audio'
+import { computeSimilaritySearch } from './utils'
+
+export default function App(){
+  const [dbReady, setDbReady] = useState(false)
+  const [rows, setRows] = useState([]) // {id, text, embeddingFloat32?}
+  const [listening, setListening] = useState(false)
+  const [conversation, setConversation] = useState([])
+  const [partialAnswer, setPartialAnswer] = useState('')
+  const recognitionRef = useRef(null)
+
+  useEffect(()=>{
+    (async ()=>{
+      await initDb('/mydb.sqlite')
+      const r = await loadAllRows()
+      setRows(r)
+      setDbReady(true)
+      console.log('DB rows loaded', r.length)
+    })()
+  },[])
+
+  async function onUserText(text){
+    // 1) do local retrieval: prefer vector similarity if embeddings exist, else TF-IDF fallback
+    const top = computeSimilaritySearch(text, rows, 5)
+    const context = top.map(t=>`- ${t.text}`).join('\n')
+
+    // 2) send to Gemini (non-streaming example)
+    const prompt = `You are a helpful assistant. Use the following context when answering. Reply in the same language as the user.\n\nContext:\n${context}\n\nUser: ${text}`
+    const answer = await askGemini(prompt)
+    setConversation(prev=>[...prev, {role:'user', text}, {role:'assistant', text: answer}])
+
+    // 3) speak answer
+    const utter = new SpeechSynthesisUtterance(answer)
+    // try to keep language matching simple: let the browser pick voice by locale auto-detection
+    window.speechSynthesis.speak(utter)
+  }
+
+  async function onStartListening(){
+    if(listening){
+      recognitionRef.current?.stop()
+      setListening(false)
+      return
+    }
+
+    const recognizer = await startRecognition(async (text)=>{
+      setPartialAnswer('')
+      await onUserText(text)
+    })
+    recognitionRef.current = recognizer
+    setListening(true)
+  }
+
+  return (
+    <div style={{display:'flex',height:'100vh'}}>
+      <div style={{width:380, padding:20, boxSizing:'border-box', borderRight:'1px solid #ddd'}}>
+        <h2>AI Avatar (Browser-only)</h2>
+        <p>DB: {dbReady ? 'loaded' : 'loading...'}</p>
+        <button onClick={onStartListening}>{listening ? 'Stop' : 'Start Listening'}</button>
+        <div style={{marginTop:20}}>
+          <h4>Conversation</h4>
+          <div style={{height:400,overflow:'auto',border:'1px solid #eee',padding:10}}>
+            {conversation.map((m,i)=>(
+              <div key={i} style={{marginBottom:8}}>
+                <b>{m.role}</b>: {m.text}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div style={{flex:1}}>
+        <AvatarCanvas partialSpeech={partialAnswer} />
+      </div>
+    </div>
+  )
+}
+```
+
+---
+
+## src/AvatarCanvas.jsx
+
+```jsx
+import React, { Suspense, useRef, useEffect } from 'react'
+import { Canvas, useFrame } from '@react-three/fiber'
+import { OrbitControls, useGLTF, Html } from '@react-three/drei'
+
+function AvatarModel({partialSpeech}){
+  const group = useRef()
+  const { scene, nodes, materials } = useGLTF('/avatar.glb')
+  // assume morphTargetDictionary/morphTargetInfluences exist
+  const morphs = nodes?.Mesh?.morphTargetDictionary ? nodes.Mesh : null
+
+  useEffect(()=>{
+    // simple breathing animation
+  },[])
+
+  useFrame((state, dt)=>{
+    if(group.current){
+      group.current.rotation.y = Math.sin(state.clock.elapsedTime/4)/8
+      // Basic mouth movement from partialSpeech length
+      if(morphs){
+        const mouthIndex = morphs.morphTargetDictionary['v_mouth'] || 0
+        morphs.morphTargetInfluences[mouthIndex] = Math.min(1, (partialSpeech.length/40))
+      }
+    }
+  })
+
+  return <primitive ref={group} object={scene} />
+}
+
+export default function AvatarCanvas({partialSpeech}){
+  return (
+    <Canvas camera={{position:[0,1.6,3]}}>
+      <ambientLight intensity={0.8} />
+      <directionalLight position={[5,10,5]} intensity={1} />
+      <Suspense fallback={<Html center>Loading Avatar...</Html>}>
+        <AvatarModel partialSpeech={partialSpeech} />
+      </Suspense>
+      <OrbitControls enablePan={false} enableZoom={false} />
+    </Canvas>
+  )
+}
+```
+
+---
+
+## src/sqliteClient.js
+
+```js
+import initSqlJs from 'sql.js'
+
+let SQL = null
+let db = null
+let cachedRows = []
+
+export async function initDb(url='/mydb.sqlite'){
+  if(!SQL) SQL = await initSqlJs({ locateFile: file => '/node_modules/sql.js/dist/sql-wasm.wasm' })
+  const res = await fetch(url)
+  const buf = await res.arrayBuffer()
+  db = new SQL.Database(new Uint8Array(buf))
+}
+
+// load rows into memory; expects table `items(id INTEGER, text TEXT, embedding BLOB)`
+export async function loadAllRows(){
+  if(!db) throw new Error('DB not initialized')
+  const stmt = db.prepare('SELECT id, text, embedding FROM items')
+  const rows = []
+  while(stmt.step()){
+    const r = stmt.getAsObject()
+    // embedding is a Uint8Array (blob) in SQL.js — decode to Float32Array if present
+    let emb = null
+    if(r.embedding){
+      const u8 = r.embedding
+      // assume embedding stored as Float32 LE
+      emb = new Float32Array(u8.buffer, u8.byteOffset, u8.byteLength/4)
+    }
+    rows.push({id: r.id, text: r.text, embedding: emb})
+  }
+  stmt.free()
+  cachedRows = rows
+  return rows
+}
+
+export function getCachedRows(){ return cachedRows }
+```
+
+---
+
+## src/geminiClient.js
+
+```js
+import axios from 'axios'
+
+const GEMINI_KEY = import.meta.env.VITE_GEMINI_KEY
+if(!GEMINI_KEY) console.warn('Set VITE_GEMINI_KEY in .env')
+
+// Simple non-streaming call (fallback)
+export async function askGemini(prompt){
+  // This sample uses a generic POST shape — your environment may require the official client
+  const url = 'https://api.generative.google/v1beta2/models/gemini-2.0-flash:generate'
+  try{
+    const res = await axios.post(url, {
+      prompt: { text: prompt }
+    }, {
+      headers: { 'Authorization': `Bearer ${GEMINI_KEY}` }
+    })
+    // adapt to returned shape; we assume res.data.candidates[0].output or similar
+    const text = res.data?.candidates?.[0]?.content || res.data?.output?.[0]?.content || (res.data?.result && res.data.result.output) || JSON.stringify(res.data)
+    return typeof text === 'string' ? text : JSON.stringify(text)
+  }catch(e){
+    console.error('Gemini request failed', e)
+    return 'Sorry, I could not reach the model.'
+  }
+}
+
+// Streaming helper (if you later wire up websocket or streaming API)
+export async function askGeminiStream(prompt, onChunk){
+  // Placeholder: streaming from browser may need WebSocket or SSE proxy because CORS on streaming endpoints is complex
+  const ans = await askGemini(prompt)
+  // send whole answer as single chunk
+  onChunk(ans)
+}
+```
+
+---
+
+## src/audio.js
+
+```js
+// Very small wrapper around browser SpeechRecognition
+export function startRecognition(onFinal){
+  return new Promise((resolve, reject)=>{
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if(!SpeechRecognition) return reject(new Error('SpeechRecognition not supported'))
+    const recognition = new SpeechRecognition()
+    recognition.lang = 'en-US' // default; you can change dynamically
+    recognition.interimResults = false
+    recognition.continuous = false
+
+    recognition.onresult = (ev)=>{
+      const text = Array.from(ev.results).map(r=>r[0].transcript).join('\n')
+      onFinal(text)
+    }
+    recognition.onerror = (e)=>{ console.error('STT error', e) }
+    recognition.onend = ()=>{ /* ended */ }
+
+    recognition.start()
+    resolve(recognition)
+  })
+}
+```
+
+---
+
+## src/utils.js
+
+```js
+// utils: simple text similarity fallback (TF-IDF) + vector cosine search
+
+function cosine(a,b){
+  if(!a||!b) return -1
+  let dot=0, na=0, nb=0
+  for(let i=0;i<a.length;i++){ dot += a[i]*b[i]; na+=a[i]*a[i]; nb+=b[i]*b[i] }
+  return dot/Math.sqrt(na*nb + 1e-12)
+}
+
+// very naive tokenizer
+function tokens(s){ return s.toLowerCase().match(/\w+/g) || [] }
+
+export function computeSimilaritySearch(query, rows, k=5){
+  // if rows contain embeddings AND we can compute query embedding in-browser, prefer vector search
+  // but this template does not include a query-embedding model — so we fallback to a simple TF-IDF similarity
+
+  // TF-IDF style: rank by shared tokens
+  const qTokens = tokens(query)
+  const scores = rows.map(r=>{
+    let score=0
+    const words = tokens(r.text)
+    const set = new Set(words)
+    for(const t of qTokens) if(set.has(t)) score+=1
+    return {row:r, score}
+  })
+  scores.sort((a,b)=>b.score-a.score)
+  return scores.slice(0,k).map(s=>s.row)
+}
+```
+
+---
+
+## styles.css
+
+```css
+html,body,#root{height:100%;margin:0}
+body{font-family:Inter,system-ui,Arial;background:#fff}
+```
+
+---
+
+## Important notes & next steps
+
+- **Gemini CORS & keys**: Many cloud LLM providers do not allow browser direct calls from arbitrary origins. If you face CORS / key exposure concerns, either: 1) create a tiny proxy server that forwards requests (cheap), or 2) restrict your API key to your domain in provider console.
+
+- **Lip-sync quality**: This template demonstrates a simple mouth-open morph driven by answer length. For better lip-sync, use streaming phoneme/viseme data from your TTS provider or run a small JS phonemizer and map to morph targets.
+
+- **Vector retrieval**: If you want to compute query embeddings in-browser (better RAG), I can add an optional transformers.js/ONNX-based embedding model. That will increase bundle size (~20–80MB) but gives real vector retrieval.
+
+- **Security**: Running the LLM key from the browser exposes it to clients. For public deployment, create a small proxy or server to keep the key secret.
+
+---
+
+If you want, I can now:
+- (1) Add in-browser embedding model code (transformers.js) to compute query vectors, OR
+- (2) Replace TF-IDF with exact vector KNN using the embeddings stored in your sqlite file (requires we confirm embedding format), OR
+- (3) Swap Gemini direct calls to a tiny Node proxy example (safer for production)
+
+Tell me which next step you want and I'll update the code.

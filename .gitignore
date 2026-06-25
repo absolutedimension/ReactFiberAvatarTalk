@@ -1,0 +1,33 @@
+# Secrets
+.env
+.env.local
+.env.*.local
+*.env
+env/
+
+# Dependencies
+node_modules/
+dist/
+build/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Large binary / data
+*.mp4
+*.glb
+*.fbx
+*.blend
+*.usd
+*.usda
+sqlitedata/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

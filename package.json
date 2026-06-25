@@ -1,0 +1,38 @@
+{
+    "name": "react-ai-avatar-browser",
+    "version": "0.1.0",
+    "type": "module",
+    "private": true,
+    "scripts": {
+        "dev": "vite",
+        "build": "vite build",
+        "preview": "vite preview"
+    },
+    "dependencies": {
+        "@google/generative-ai": "^0.24.1",
+        "@heroicons/react": "^2.2.0",
+        "@livekit/components-react": "^2.9.19",
+        "@react-three/drei": "^9.122.0",
+        "@react-three/fiber": "^8.18.0",
+        "axios": "1.4.0",
+        "clsx": "^2.1.1",
+        "d3-geo": "^3.1.1",
+        "d3-scale": "^4.0.2",
+        "livekit-client": "^2.17.0",
+        "microsoft-cognitiveservices-speech-sdk": "^1.47.0",
+        "react": "18.2.0",
+        "react-dom": "18.2.0",
+        "react-router-dom": "^7.10.0",
+        "react-simple-maps": "^3.0.0",
+        "sql.js": "1.8.0",
+        "three": "0.158.0"
+    },
+    "devDependencies": {
+        "@vitejs/plugin-react": "^4.2.1",
+        "autoprefixer": "^10.4.22",
+        "postcss": "^8.5.6",
+        "tailwindcss": "^3.4.17",
+        "tailwindcss-animate": "^1.0.7",
+        "vite": "5.1.1"
+    }
+}
